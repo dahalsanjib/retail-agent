@@ -96,6 +96,8 @@ main { max-width: 820px; margin: 0 auto; padding: 32px 20px 180px; }
 .trail .mark.ok { color: var(--ok); }
 .trail .mark.bad { color: var(--bad); }
 .trail .mark.wait { color: var(--ink-faint); }
+.trail .mark.think { color: var(--ink-faint); }
+.trail .detail pre.thought { font: 13.5px/1.6 var(--body); color: var(--ink-soft); max-height: 320px; }
 .trail .call { font-family: var(--mono); font-size: 12.5px; color: var(--ink); overflow-wrap: anywhere; }
 .trail .call b { color: var(--accent); font-weight: 500; }
 .trail .res { color: var(--ink-faint); }
@@ -224,6 +226,35 @@ textarea::placeholder { color: var(--ink-faint); }
   .live .dot { animation: none; }
   .chev, .box, .send { transition: none; }
 }
+/* Saved chats: a popover under the header button, in the same style as the message panel */
+.chats-wrap { position: relative; }
+.ghost .count {
+  display: inline-grid; place-items: center; min-width: 20px; height: 20px; margin-left: 6px; padding: 0 6px;
+  border-radius: 999px; background: var(--tint); color: var(--accent); font: 500 12px var(--mono);
+}
+.chatlist {
+  position: absolute; right: 0; top: calc(100% + 8px); z-index: 6; width: min(340px, 90vw);
+  background: var(--surface); border: 1px solid var(--line); border-radius: 14px;
+  box-shadow: 0 12px 32px rgb(0 0 0 / 0.12); overflow: hidden;
+}
+.chatlist[hidden] { display: none; }
+.chatlist-head { display: flex; align-items: baseline; gap: 8px; padding: 12px 14px; border-bottom: 1px solid var(--line); font-size: 14px; }
+.chatlist-head span { color: var(--ink-faint); font-size: 13px; }
+.chatlist ul { list-style: none; margin: 0; padding: 6px; max-height: min(60vh, 420px); overflow: auto; display: grid; gap: 2px; }
+.chatlist li { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; border-radius: 10px; }
+.chatlist li:hover { background: var(--tint); }
+.chatlist li.current { background: var(--tint); box-shadow: inset 3px 0 0 var(--accent); }
+.chatlist li.none { display: block; color: var(--ink-faint); font-size: 14px; padding: 10px; }
+.chatlist li.none:hover { background: none; }
+.chatlist .open { background: none; border: 0; padding: 8px 10px; text-align: left; cursor: pointer; min-width: 0; display: grid; gap: 1px; }
+.chatlist .title { font-size: 14.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.chatlist .when { font: 11.5px var(--mono); color: var(--ink-faint); }
+.chatlist .del {
+  background: none; border: 0; padding: 6px 12px; color: var(--ink-faint); cursor: pointer;
+  opacity: 0; font-size: 18px; line-height: 1;
+}
+.chatlist li:hover .del, .chatlist .del:focus-visible { opacity: 1; }
+.chatlist .del:hover { color: var(--bad); }
 </style>
 </head>
 <body>
@@ -231,6 +262,13 @@ textarea::placeholder { color: var(--ink-faint); }
   <div class="bar">
     <div class="brand">Retail agent<i>.</i></div>
     <div class="spacer"></div>
+    <div class="chats-wrap">
+      <button class="ghost" id="chats" aria-expanded="false" aria-controls="chatlist" aria-haspopup="true">Chats</button>
+      <div class="chatlist" id="chatlist" hidden>
+        <div class="chatlist-head"><b>Recent chats</b><span id="chatcount"></span></div>
+        <ul id="chatitems"></ul>
+      </div>
+    </div>
     <button class="ghost" id="log" aria-expanded="false" aria-controls="msglog">SDK messages</button>
     <button class="ghost" id="new">New chat</button>
   </div>
@@ -275,6 +313,81 @@ const user = (() => {
     return id;
   } catch { return crypto.randomUUID(); }
 })();
+
+/** Saved chats live in this browser only: { chatId: { title, at, turns: [{ q, ans, elapsed }] } }. */
+const CHATS_KEY = "chats", MAX_CHATS = 30;
+
+function loadChats() {
+  try { return JSON.parse(localStorage.getItem(CHATS_KEY)) || {}; } catch { return {}; }
+}
+
+function saveTurn(id, question, ans, elapsed) {
+  const chats = loadChats();
+  const saved = (chats[id] ??= { title: question.slice(0, 60), turns: [] });
+  saved.at = Date.now();
+  saved.turns.push({ q: question, ans: { ...ans, messages: [] }, elapsed });  // drop the bulky SDK log
+  const newest = Object.entries(chats).sort((a, b) => b[1].at - a[1].at).slice(0, MAX_CHATS);
+  try { localStorage.setItem(CHATS_KEY, JSON.stringify(Object.fromEntries(newest))); } catch {}
+  renderChatList();
+}
+
+/** "just now", "12 min ago", "today 14:05", "yesterday 09:30", or "8 Dec". */
+function when(at) {
+  const mins = Math.round((Date.now() - at) / 60000), d = new Date(at), time = d.toTimeString().slice(0, 5);
+  if (mins < 1) return "just now";
+  if (mins < 60) return `${mins} min ago`;
+  if (d.toDateString() === new Date().toDateString()) return `today ${time}`;
+  if (d.toDateString() === new Date(Date.now() - 864e5).toDateString()) return `yesterday ${time}`;
+  return d.toLocaleDateString(undefined, { day: "numeric", month: "short" });
+}
+
+function renderChatList() {
+  const list = Object.entries(loadChats()).sort((a, b) => b[1].at - a[1].at);
+  $("chats").innerHTML = `Chats${list.length ? `<span class="count">${list.length}</span>` : ""}`;
+  $("chatcount").textContent = list.length ? "saved in this browser" : "";
+  $("chatitems").innerHTML = list.length
+    ? list.map(([id, c]) => {
+        const n = c.turns.length;
+        return `<li class="${id === chatId ? "current" : ""}">`
+          + `<button type="button" class="open" data-chat="${escapeHtml(id)}">`
+          + `<span class="title">${escapeHtml(c.title)}</span>`
+          + `<span class="when">${when(c.at)} · ${n} question${n === 1 ? "" : "s"}</span></button>`
+          + `<button type="button" class="del" data-del="${escapeHtml(id)}" title="Delete chat" `
+          + `aria-label="Delete chat: ${escapeHtml(c.title)}">×</button></li>`;
+      }).join("")
+    : `<li class="none">No saved chats yet. Ask a question and it will appear here.</li>`;
+}
+
+function showChats(open) {
+  if (open) renderChatList();  // refresh the "12 min ago" labels
+  $("chatlist").hidden = !open;
+  $("chats").setAttribute("aria-expanded", String(open));
+}
+
+function deleteChat(id) {
+  const chats = loadChats();
+  delete chats[id];
+  try { localStorage.setItem(CHATS_KEY, JSON.stringify(chats)); } catch {}
+  if (id === chatId && !busy) $("new").click();  // deleting the open chat starts a fresh one
+  else renderChatList();
+}
+
+function openChat(id) {
+  const saved = loadChats()[id];
+  if (!saved || busy) { renderChatList(); return; }
+  chatId = id;
+  try { sessionStorage.setItem("chat", id); } catch {}
+  chat.innerHTML = ""; clearLog(); turns = saved.turns.length;
+  for (const t of saved.turns) {
+    const turn = document.createElement("section");
+    turn.className = "turn";
+    turn.innerHTML = `<div class="q">${escapeHtml(t.q)}</div><div class="a"></div>`;
+    chat.appendChild(turn);
+    draw(turn.querySelector(".a"), t.ans, false, t.elapsed);
+  }
+  renderChatList();
+  input.focus();
+}
 
 function escapeHtml(s) {
   return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
@@ -407,6 +520,7 @@ function summary(ans, live, done) {
   const count = (k, one, many) => `${k} ${k === 1 ? one : many}`;
   const defs = ans.definitions.length || n("lookup_metric");
   const parts = [];
+  if (n("thinking")) parts.push("thought it through");
   if (files("Read")) parts.push(`read ${count(files("Read"), "file", "files")}`);
   if (n("Bash")) parts.push(`ran ${count(n("Bash"), "command", "commands")}`);
   if (files("Write", "Edit")) parts.push(`changed ${count(files("Write", "Edit"), "file", "files")}`);
@@ -423,6 +537,12 @@ function draw(node, ans, live, elapsed) {
   const parts = [];
   if (ans.steps.length) {
     const items = ans.steps.map((s, i) => {
+      if (s.tool === "thinking") {  // Claude's reasoning: a short preview, the full text when opened
+        const open = node._openSteps?.has(i);
+        const head = `<span class="call"><b>thinking</b></span> <span class="res">${escapeHtml(s.input)}…</span>`;
+        const detail = open ? `<div class="detail"><pre class="thought">${escapeHtml(s.full_output)}</pre></div>` : "";
+        return `<li><span class="mark think" aria-hidden="true">∴</span><button type="button" class="stepbtn" data-step="${i}" aria-expanded="${Boolean(open)}">${head}</button>${detail}</li>`;
+      }
       const mark = !s.result && live && !done ? ["wait", "…"] : s.ok ? ["ok", "✓"] : ["bad", "✗"];
       const call = `<b>${escapeHtml(s.tool)}</b>${s.input ? `(${escapeHtml(s.input)})` : ""}`;
       const head = `<span class="call">${call}</span>${s.result ? ` <span class="res">→ ${escapeHtml(s.result)}</span>` : ""}`
@@ -565,6 +685,7 @@ function showLog(open) {
 async function ask(question) {
   question = question.trim();
   if (!question || busy) return;
+  const id = chatId;
   busy = true; syncSend();
   if (!turns++) chat.innerHTML = "";
   const turn = document.createElement("section");
@@ -587,6 +708,7 @@ async function ask(question) {
     }
     if (!last) throw new Error("No answer came back. Check the terminal running the app for the error, then ask again.");
     draw(node, last, false, performance.now() - started);
+    saveTurn(id, question, last, performance.now() - started);
     $("status").textContent = last.blocked ? "Not answered." : "Answer ready.";
   } catch (err) {
     if (stop.signal.aborted) return;
@@ -609,7 +731,18 @@ input.addEventListener("input", () => { resize(); syncSend(); });
 $("new").addEventListener("click", () => {
   current?.abort(); current = null; busy = false;
   chatId = freshChatId(); turns = 0; showEmpty(); clearLog(); syncSend(); input.focus();
+  renderChatList();
 });
+$("chats").addEventListener("click", (e) => { e.stopPropagation(); showChats($("chatlist").hidden); });
+$("chatlist").addEventListener("click", (e) => {
+  e.stopPropagation();
+  const del = e.target.closest("[data-del]");
+  if (del) { deleteChat(del.dataset.del); return; }
+  const open = e.target.closest("[data-chat]");
+  if (open) { showChats(false); openChat(open.dataset.chat); }
+});
+document.addEventListener("click", () => showChats(false));
+document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !$("chatlist").hidden) { showChats(false); $("chats").focus(); } });
 $("log").addEventListener("click", () => showLog($("msglog").hidden));
 let resizing;
 addEventListener("resize", () => {
@@ -617,8 +750,9 @@ addEventListener("resize", () => {
   resizing = setTimeout(() => chat.querySelectorAll(".a").forEach((a) => a.querySelector(".chart") && draw(a, ...a._last)), 150);
 });
 
-showEmpty();
 clearLog();
+if (loadChats()[chatId]) openChat(chatId); else showEmpty();
+renderChatList();
 try { showLog(localStorage.getItem("msglog") === "1"); } catch {}
 syncSend();
 input.focus();
