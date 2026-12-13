@@ -24,6 +24,45 @@ FAILED = {
 }
 
 
+def _response_text(response) -> str:
+    """The tool's text: the SDK passes it as content blocks, or a dict holding them."""
+    if isinstance(response, dict):
+        response = response.get("content")
+    if isinstance(response, list):
+        return "\n".join(b.get("text", "") for b in response if isinstance(b, dict))
+    if isinstance(response, str):
+        return response
+    raise ValueError(f"unexpected tool_response: {type(response).__name__}")
+
+
+def pii_mask(turn: Answer):
+    """PostToolUse on run_query and sample_values: Claude only ever reads the masked copy."""
+
+    async def mask_output(input_data, tool_use_id, context):
+        if turn.rows:  # the tool put its rows under the answer before this hook ran
+            turn.rows, _ = guards.mask_rows(turn.rows)
+        column = input_data["tool_input"].get("column") or ""
+        clean, masked = guards.mask_tool_text(
+            _response_text(input_data.get("tool_response")), column
+        )
+        if not masked:
+            return {}
+        summary, _, rest = clean.partition("\n")
+        return {
+            "hookSpecificOutput": {
+                "hookEventName": "PostToolUse",
+                "updatedToolOutput": [
+                    {
+                        "type": "text",
+                        "text": f"{summary}, {masked} personal values masked\n{rest}",
+                    }
+                ],
+            }
+        }
+
+    return mask_output
+
+
 async def _as_stream(text: str):
     """In-app MCP tools need the prompt as a stream of messages, not a plain string."""
     yield {"type": "user", "message": {"role": "user", "content": text}}
@@ -87,7 +126,13 @@ async def answer(question: str, chat_id: str, user: str) -> AsyncIterator[Answer
                     hooks=[deny_unsafe_sql],
                     on_failure="block",
                 )
-            ]
+            ],
+            "PostToolUse": [
+                HookMatcher(
+                    matcher=f"mcp__{SERVER}__run_query|mcp__{SERVER}__sample_values",
+                    hooks=[pii_mask(turn)],
+                )
+            ],
         },
     )
 
@@ -108,7 +153,7 @@ async def answer(question: str, chat_id: str, user: str) -> AsyncIterator[Answer
         yield turn
 
     if final and final.result:
-        turn.text = final.result
+        turn.text = guards.mask_text(final.result)
     else:
         subtype = final.subtype if final else ""
         turn.text = FAILED.get(subtype, "Sorry, I couldn't make out an answer to that.")

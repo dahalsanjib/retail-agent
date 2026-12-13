@@ -9,7 +9,7 @@ from typing import Annotated, Literal
 from claude_agent_sdk import create_sdk_mcp_server, tool
 from pydantic import BaseModel, Field, ValidationError
 
-from agent import db
+from agent import db, guards
 from app.contract import Answer, Chart
 
 SERVER = "warehouse"
@@ -146,7 +146,10 @@ def _text(text: str) -> dict:
 
 
 def _error(text: str) -> dict:
-    return {"content": [{"type": "text", "text": text}], "is_error": True}
+    return {
+        "content": [{"type": "text", "text": guards.mask_text(text)}],
+        "is_error": True,
+    }
 
 
 async def _rows(
