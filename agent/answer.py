@@ -7,6 +7,7 @@ from claude_agent_sdk import (
     ClaudeAgentOptions,
     ResultMessage,
     ThinkingBlock,
+    HookMatcher,
     query,
 )
 
@@ -15,6 +16,7 @@ from agent.memory import remember, session_for
 from agent.tools import ALLOWED_TOOLS, SERVER, make_server
 from app.contract import Answer, Step, Usage
 from app.steps import record_steps
+from agent import guards
 
 FAILED = {
     "error_max_turns": "I needed too many steps for that one. Try asking more specifically.",
@@ -37,10 +39,36 @@ def _show_thinking(turn: Answer, message: AssistantMessage) -> None:
             turn.steps.append(step)
 
 
+async def deny_unsafe_sql(input_data, tool_use_id, context):
+    """PreToolUse on run_query: check_sql runs before every query, whatever Claude intended."""
+    sql = input_data["tool_input"].get("sql", "")
+    reason = guards.check_sql(sql)
+    guards.log_decision("sql", sql, reason)
+    if reason is None:
+        return {}
+    return {
+        "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "deny",
+            "permissionDecisionReason": f"Refused: {reason}.",
+        }
+    }
+
+
 async def answer(question: str, chat_id: str, user: str) -> AsyncIterator[Answer]:
     """Yield the answer as it grows; the UI redraws on every yield."""
 
     turn = Answer()
+    yield turn
+
+    reason, guard_cost = await guards.check_question(question)
+    guards.log_decision("question", question, reason)
+    if reason:
+        turn.blocked = reason
+        turn.usage = Usage(cost_usd=guard_cost)
+        yield turn
+        return
+
     options = ClaudeAgentOptions(
         system_prompt=SYSTEM_PROMPT,
         mcp_servers={SERVER: make_server(turn)},
@@ -51,11 +79,17 @@ async def answer(question: str, chat_id: str, user: str) -> AsyncIterator[Answer
         max_budget_usd=0.50,
         max_turns=15,
         resume=session_for(user, chat_id),
-        # Claude decides how much to think; "summarized" makes the SDK send the thinking text.
         thinking={"type": "adaptive", "display": "summarized"},
+        hooks={
+            "PreToolUse": [
+                HookMatcher(
+                    matcher=f"mcp__{SERVER}__run_query",
+                    hooks=[deny_unsafe_sql],
+                    on_failure="block",
+                )
+            ]
+        },
     )
-
-    yield turn
 
     final = None
     async for message in query(prompt=_as_stream(question), options=options):
@@ -69,7 +103,7 @@ async def answer(question: str, chat_id: str, user: str) -> AsyncIterator[Answer
             turn.usage = Usage(
                 input_tokens=u.get("input_tokens", 0),
                 output_tokens=u.get("output_tokens", 0),
-                cost_usd=message.total_cost_usd or 0.0,
+                cost_usd=(message.total_cost_usd or 0.0) + guard_cost,
             )
         yield turn
 

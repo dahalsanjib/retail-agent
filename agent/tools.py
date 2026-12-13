@@ -15,7 +15,7 @@ from app.contract import Answer, Chart
 SERVER = "warehouse"
 MAX_VALUES = 20
 MAX_CHART_ROWS = 60
-TOOL_NAMES = ("describe_table", "sample_values", "run_query", "show_chart")
+TOOL_NAMES = ("describe_table", "sample_values", "run_query", "show_chart", "ask_user")
 ALLOWED_TOOLS = [f"mcp__{SERVER}__{name}" for name in TOOL_NAMES]
 
 
@@ -59,8 +59,7 @@ class RunQueryInput(BaseModel):
     sql: Annotated[
         str,
         Field(
-            description="One read-only Snowflake SELECT (WITH ... SELECT is fine) using fully "
-            "qualified names such as ANALYTICS.VW_FACT_SALES. Aggregate in SQL: at most 100 rows come back."
+            description=f"One read-only Snowflake SELECT (WITH ... SELECT is fine) using fully qualified names such as ANALYTICS.VW_FACT_SALES. Aggregate in SQL: at most {db.MAX_ROWS} rows come back."
         ),
     ]
 
@@ -95,6 +94,19 @@ class ShowChartInput(BaseModel):
     ] = False
 
 
+class AskUserInput(BaseModel):
+    question: Annotated[str, Field(description="The short clarifying question.")]
+    choices: Annotated[
+        list[str],
+        Field(
+            min_length=2,
+            max_length=3,
+            description="2 or 3 choices, each a complete question "
+            "naming the metric and period, e.g. 'What are total net sales for Q4 2026 so far?'",
+        ),
+    ]
+
+
 DESCRIBE_TABLE = (
     "List the warehouse tables, or the columns of one table. "
     "Returns: with no table, every table and view you can query as SCHEMA.NAME with its type; "
@@ -110,7 +122,7 @@ SAMPLE_VALUES = (
 )
 RUN_QUERY = (
     "Run one read-only Snowflake SELECT on the warehouse. "
-    "Returns the row count on the first line, then up to 100 rows as JSON with lowercase column "
+    f"Returns the row count on the first line, then up to {db.MAX_ROWS} rows as JSON with lowercase column "
     "names. A failed query comes back as an error with a hint saying what to fix. "
     "Use it once you know the tables, columns and exact values. The rows of your last successful "
     "call are shown to the manager under your answer."
@@ -120,6 +132,11 @@ SHOW_CHART = (
     "Returns 'Chart ready' or an error saying what to fix. "
     "Use it when the answer compares 3 or more categories or shows a trend over 3 or more "
     "periods; skip it for single numbers. Call it after the run_query whose rows it charts."
+)
+ASK_USER = (
+    "Ask the manager one clarifying question with 2 or 3 clickable choices. Returns a "
+    "confirmation. Use it when the question could mean different things (which metric, period "
+    "or part of the business) and the conversation doesn't settle it. Run no queries first."
 )
 
 
@@ -228,7 +245,6 @@ def _failure(error: Exception, turn: Answer) -> dict:
     if isinstance(error, Hint):
         return _error(str(error))
     if isinstance(error, db.Blocked):
-        turn.blocked = str(error)
         return _error(f"{error} Don't retry: tell the manager you can only read data.")
     if isinstance(error, db.QueryError):
         return _error(f"Snowflake error: {error}\nHint: {_sql_hint(str(error))}")
@@ -353,20 +369,35 @@ def make_tools(turn: Answer) -> list:
         if not all(v is None or isinstance(v, (int, float)) for v in values):
             return _error(f"'{inp.y}' isn't numeric. Pick a numeric column for y.")
         if any(v is not None and v < 0 for v in values):
-            return _error("The chart can't show negative values. Answer with the table only.")
+            return _error(
+                "The chart can't show negative values. Answer with the table only."
+            )
         if len(rows) > MAX_CHART_ROWS:
             return _error(
                 f"Too many rows for a readable chart (max {MAX_CHART_ROWS}). Aggregate further, "
                 "e.g. by month, and run the query again, or skip the chart."
             )
 
-        turn.chart = Chart(type=inp.type, x=inp.x, y=[inp.y], partial_last=inp.partial_last)
+        turn.chart = Chart(
+            type=inp.type, x=inp.x, y=[inp.y], partial_last=inp.partial_last
+        )
         return _text(
             f"Chart ready: {inp.type} of {inp.y} by {inp.x} over {len(rows)} rows. "
             "It shows under your answer."
         )
 
-    return [describe_table, sample_values, run_query, show_chart]
+    @tool("ask_user", ASK_USER, AskUserInput.model_json_schema())
+    async def ask_user(args: dict) -> dict:
+        try:
+            inp = AskUserInput.model_validate(args)
+        except ValidationError as error:
+            return _failure(error, turn)
+        turn.choices = inp.choices
+        return _text(
+            "The choices are shown as buttons. End your turn: reply with the question only."
+        )
+
+    return [describe_table, sample_values, run_query, show_chart, ask_user]
 
 
 def make_server(turn: Answer):

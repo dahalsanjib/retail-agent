@@ -11,7 +11,8 @@ from snowflake.connector import DictCursor
 from snowflake.connector.errors import Error as SnowflakeError
 from snowflake.connector.errors import ProgrammingError
 
-MAX_ROWS = 100
+MAX_ROWS = 50
+TIMEOUT_SECONDS = 10
 SELECT_ONLY = re.compile(r"^\s*(select|with)\b", re.IGNORECASE)
 
 
@@ -48,6 +49,7 @@ def _settings() -> dict:
             "QUERY_TAG": "retail-agent",
         },
         "enable_server_session_keep_alive_auto_detection": False,
+        "STATEMENT_TIMEOUT_IN_SECONDS": TIMEOUT_SECONDS,
     }
 
     from pathlib import Path
