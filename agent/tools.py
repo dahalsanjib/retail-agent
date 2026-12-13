@@ -141,6 +141,16 @@ ASK_USER = (
 
 
 # Helpers
+def _kind(message: str) -> str:
+    """The kind of Snowflake error, so Claude picks the right next step."""
+    m = message.lower()
+    if "timeout" in m or "canceled" in m:
+        return "timeout"
+    if "insufficient privileges" in m:
+        return "permission"
+    return "validation"
+
+
 def _text(text: str) -> dict:
     return {"content": [{"type": "text", "text": text}]}
 
@@ -233,28 +243,31 @@ def _sql_hint(message: str) -> str:
     if "division by zero" in m:
         return "Divide with DIV0(a, b) and call run_query again."
     if "timeout" in m or "canceled" in m:
-        return "The query took too long. Filter or aggregate more, then call run_query again."
+        return "Don't run the same query again: aggregate more in SQL or narrow the period."
     return "Read the error, fix the SQL and call run_query again."
 
 
 def _failure(error: Exception, turn: Answer) -> dict:
-    """Turn any problem into an is_error result that tells Claude what to do next."""
+    """Turn any problem into an is_error result: the kind first, then what to do next."""
     if isinstance(error, ValidationError):
         first = error.errors()[0]
         where = ".".join(str(p) for p in first["loc"]) or "input"
         return _error(
-            f"Bad input: {where}: {first['msg']}. Check the parameters and call again."
+            f"Error (validation): bad input: {where}: {first['msg']}. Check the parameters and call again."
         )
     if isinstance(error, Hint):
-        return _error(str(error))
+        return _error(f"Error (validation): {error}")
     if isinstance(error, db.Blocked):
-        return _error(f"{error} Don't retry: tell the manager you can only read data.")
+        return _error(
+            f"Error (permission): {error} Don't retry: tell the manager you can only read data."
+        )
     if isinstance(error, db.QueryError):
-        return _error(f"Snowflake error: {error}\nHint: {_sql_hint(str(error))}")
+        return _error(
+            f"Error ({_kind(str(error))}): {error}\nHint: {_sql_hint(str(error))}"
+        )
     if isinstance(error, db.WarehouseUnavailable):
         return _error(
-            f"The warehouse can't be reached: {error}\n"
-            "Don't retry: tell the manager the data is unavailable right now."
+            f"Error (unavailable): {error}\nDon't retry: tell the manager the data is unavailable."
         )
     raise error
 

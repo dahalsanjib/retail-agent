@@ -17,6 +17,7 @@ from agent.tools import ALLOWED_TOOLS, SERVER, make_server
 from app.contract import Answer, Step, Usage
 from app.steps import record_steps
 from agent import guards
+from agent.report import REPORT_WRITER
 
 FAILED = {
     "error_max_turns": "I needed too many steps for that one. Try asking more specifically.",
@@ -70,6 +71,9 @@ async def _as_stream(text: str):
 
 def _show_thinking(turn: Answer, message: AssistantMessage) -> None:
     """Add each thinking block as a 'thinking' step, so the chat can show what Claude reasoned."""
+    if getattr(message, "parent_tool_use_id", None):
+        return
+
     for block in message.content:
         if isinstance(block, ThinkingBlock) and block.thinking.strip():
             text = block.thinking.strip()
@@ -111,8 +115,10 @@ async def answer(question: str, chat_id: str, user: str) -> AsyncIterator[Answer
     options = ClaudeAgentOptions(
         system_prompt=SYSTEM_PROMPT,
         mcp_servers={SERVER: make_server(turn)},
-        tools=[],
-        allowed_tools=ALLOWED_TOOLS,
+        tools=["Agent"],
+        agents={"report-writer": REPORT_WRITER},
+        allowed_tools=["Agent", *ALLOWED_TOOLS],
+        env={"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1"},
         permission_mode="dontAsk",
         setting_sources=[],
         max_budget_usd=0.50,
