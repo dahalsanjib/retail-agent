@@ -1,7 +1,7 @@
 """Answer one question from the chat: Claude explores the warehouse and runs its own queries through tools."""
 
 from agent import guards
-from agent.memory import remember, session_for
+from agent.memory import NotOwner, latest_load, remember, session_for
 from agent.prompts import SYSTEM_PROMPT
 from agent.report import REPORT_WRITER
 from agent.tools import ALLOWED_TOOLS, SERVER, make_server
@@ -18,6 +18,7 @@ from claude_agent_sdk import (
 )
 
 
+import asyncio
 from collections.abc import AsyncIterator
 
 FAILED = {
@@ -105,6 +106,14 @@ async def answer(question: str, chat_id: str, user: str) -> AsyncIterator[Answer
     turn = Answer()
     yield turn
 
+    loaded_at = await asyncio.to_thread(latest_load)
+    try:
+        resume, spent, note = session_for(user, chat_id, loaded_at)
+    except NotOwner:
+        turn.blocked = "chat not found"  # same as a chat that doesn't exist
+        yield turn
+        return
+
     reason, guard_cost = await guards.check_question(question)
     guards.log_decision("question", question, reason)
     if reason:
@@ -124,7 +133,7 @@ async def answer(question: str, chat_id: str, user: str) -> AsyncIterator[Answer
         setting_sources=[],
         max_budget_usd=0.50,
         max_turns=15,
-        resume=session_for(user, chat_id),
+        resume=resume,
         thinking={"type": "adaptive", "display": "summarized"},
         hooks={
             "PreToolUse": [
@@ -152,17 +161,20 @@ async def answer(question: str, chat_id: str, user: str) -> AsyncIterator[Answer
             _show_thinking(turn, message)
         elif isinstance(message, ResultMessage):
             final = message
-            remember(user, chat_id, message.session_id)
+            total = message.total_cost_usd or 0.0
+            remember(user, chat_id, message.session_id, loaded_at, total)
             u = message.usage or {}
             turn.usage = Usage(
                 input_tokens=u.get("input_tokens", 0),
                 output_tokens=u.get("output_tokens", 0),
-                cost_usd=(message.total_cost_usd or 0.0) + guard_cost,
+                # On resume the SDK reports the session's running total; take off earlier answers.
+                cost_usd=(total - spent if total >= spent else total) + guard_cost,
             )
         yield turn
 
     if final and final.result:
-        turn.text = guards.mask_text(final.result)
+        text = guards.mask_text(final.result)
+        turn.text = f"{note}\n\n{text}" if note else text
     else:
         subtype = final.subtype if final else ""
         turn.text = FAILED.get(subtype, "Sorry, I couldn't make out an answer to that.")

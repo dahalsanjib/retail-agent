@@ -11,10 +11,29 @@ import time
 import uuid
 from pathlib import Path
 
+from agent import db
+
 STORE = Path.home() / "chat_sessions.json"
 TRANSCRIPTS = Path.home() / ".claude" / "projects"
 MAX_AGE = 7 * 24 * 3600  # forget a chat after 7 days without questions
+RELOADED = (
+    "The warehouse has loaded new data since this chat started, so I started fresh: "
+    "numbers from earlier in this chat may be out of date."
+)
 _lock = threading.Lock()
+
+
+class NotOwner(Exception):
+    """The chat belongs to another browser. Shown as "chat not found"."""
+
+
+def latest_load() -> str | None:
+    """When the pipeline last finished a step; None if it can't be read."""
+    # shortcut: one small query per question, and any step counts; cache it or filter STATUS if that matters
+    try:
+        return db.run("SELECT TO_VARCHAR(MAX(END_TS)) AS t FROM CTL.C_BATCH_LOG")[0]["t"]
+    except (db.QueryError, db.WarehouseUnavailable):
+        return None
 
 
 def _is_uuid(value: str) -> bool:
@@ -48,28 +67,41 @@ def _save(data: dict) -> None:
     os.replace(tmp, STORE)
 
 
-def session_for(user: str, chat_id: str) -> str | None:
-    """The Claude session to resume for this chat, or None to start a fresh one."""
+def session_for(
+    user: str, chat_id: str, loaded_at: str | None
+) -> tuple[str | None, float, str | None]:
+    """(session to resume, what it has cost so far, note); raises NotOwner for another browser."""
     key = _key(user, chat_id)
     if key is None:
-        return None
+        return None, 0.0, None
     with _lock:
-        entry = _load().get(key)
+        data = _load()
+    if any(k.endswith(f":{chat_id}") and k != key for k in data):
+        raise NotOwner(chat_id)
+    entry = data.get(key)
     if not entry:
-        return None
-    session_id = entry["session"]
+        return None, 0.0, None
+    if loaded_at and entry.get("loaded_at") and entry["loaded_at"] != loaded_at:
+        return None, 0.0, RELOADED
     # If the transcript is gone, resuming would fail, so start a fresh conversation instead.
-    if not any(TRANSCRIPTS.glob(f"*/{session_id}.jsonl")):
-        return None
-    return session_id
+    if not any(TRANSCRIPTS.glob(f"*/{entry['session']}.jsonl")):
+        return None, 0.0, None
+    return entry["session"], entry.get("spent", 0.0), None
 
 
-def remember(user: str, chat_id: str, session_id: str) -> None:
-    """Save the chat's latest session ID."""
+def remember(
+    user: str, chat_id: str, session_id: str, loaded_at: str | None, spent: float
+) -> None:
+    """Save the chat's session, the load it is on, and the session's running cost."""
     key = _key(user, chat_id)
     if key is None or not _is_uuid(session_id):
         return
     with _lock:
         data = _load()
-        data[key] = {"session": session_id, "at": time.time()}
+        data[key] = {
+            "session": session_id,
+            "at": time.time(),
+            "loaded_at": loaded_at,
+            "spent": spent,
+        }
         _save(data)
