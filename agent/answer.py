@@ -1,9 +1,15 @@
 """Answer one question from the chat: Claude explores the warehouse and runs its own queries through tools."""
 
-from collections.abc import AsyncIterator
-
+from agent import guards
+from agent.memory import remember, session_for
+from agent.prompts import SYSTEM_PROMPT
+from agent.report import REPORT_WRITER
+from agent.tools import ALLOWED_TOOLS, SERVER, make_server
+from app.contract import Answer, Step, Usage
+from app.steps import record_steps
 from claude_agent_sdk import (
     AssistantMessage,
+    SystemMessage,
     ClaudeAgentOptions,
     ResultMessage,
     ThinkingBlock,
@@ -11,13 +17,8 @@ from claude_agent_sdk import (
     query,
 )
 
-from agent.prompts import SYSTEM_PROMPT
-from agent.memory import remember, session_for
-from agent.tools import ALLOWED_TOOLS, SERVER, make_server
-from app.contract import Answer, Step, Usage
-from app.steps import record_steps
-from agent import guards
-from agent.report import REPORT_WRITER
+
+from collections.abc import AsyncIterator
 
 FAILED = {
     "error_max_turns": "I needed too many steps for that one. Try asking more specifically.",
@@ -144,6 +145,8 @@ async def answer(question: str, chat_id: str, user: str) -> AsyncIterator[Answer
 
     final = None
     async for message in query(prompt=_as_stream(question), options=options):
+        if isinstance(message, SystemMessage) and message.subtype == "thinking_tokens":
+            continue
         record_steps(turn, message)
         if isinstance(message, AssistantMessage):
             _show_thinking(turn, message)
@@ -164,6 +167,3 @@ async def answer(question: str, chat_id: str, user: str) -> AsyncIterator[Answer
         subtype = final.subtype if final else ""
         turn.text = FAILED.get(subtype, "Sorry, I couldn't make out an answer to that.")
     yield turn
-
-
-# TODO: settingssources, max_budget_usd, max_turns, system_prompt (role, domain), user_prompt, caching, prompting techniques, formatting of prompting, sql codes

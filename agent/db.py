@@ -9,7 +9,7 @@ from decimal import Decimal
 import snowflake.connector
 from snowflake.connector import DictCursor
 from snowflake.connector.errors import Error as SnowflakeError
-from snowflake.connector.errors import ProgrammingError
+from snowflake.connector.errors import ProgrammingError, ReauthenticationRequest
 
 MAX_ROWS = 50
 TIMEOUT_SECONDS = 10
@@ -114,6 +114,8 @@ def run(sql: str, params: tuple | None = None, limit: int = MAX_ROWS) -> list[di
         with conn.cursor(DictCursor) as cur:
             cur.execute(sql, params)
             rows = cur.fetchmany(limit)
+    except ReauthenticationRequest:
+        _reset()
     except ProgrammingError as error:
         raise QueryError(_message(error)) from error
     except SnowflakeError as error:

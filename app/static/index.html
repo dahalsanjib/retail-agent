@@ -43,7 +43,7 @@
 }
 
 * { box-sizing: border-box; }
-html, body { margin: 0; height: 100%; }
+html, body { margin: 0; min-height: 100%; }
 body { background: var(--bg); color: var(--ink); font: 17px/1.6 var(--body); }
 button { font: inherit; color: inherit; }
 code, .mono { font-family: var(--mono); font-size: 0.86em; }
@@ -146,6 +146,20 @@ main { max-width: 820px; margin: 0 auto; padding: 32px 20px 180px; }
 .chart svg { display: block; width: 100%; height: auto; }
 .chart text { font-family: var(--body); font-size: 12px; fill: var(--ink-faint); }
 .chart .val { fill: var(--ink-soft); font-size: 11.5px; }
+/* Chart hover: tint the column, dim the other marks, show a tooltip */
+.card.chart { position: relative; overflow: visible; }
+.chart .mark { transition: opacity 0.15s, r 0.15s; }
+.chart svg:has(.on) .mark:not(.on) { opacity: 0.35; }
+.chart circle.on { r: 6px; }
+.chart .hit { fill: transparent; }
+.chart .hit:hover { fill: color-mix(in srgb, var(--accent) 8%, transparent); }
+.tip {
+  position: absolute; z-index: 2; pointer-events: none; transform: translate(-50%, calc(-100% - 10px));
+  background: var(--ink); color: var(--bg); border-radius: 8px; padding: 6px 10px;
+  font-size: 13px; line-height: 1.4; white-space: nowrap; box-shadow: 0 6px 18px rgb(0 0 0 / 0.18);
+}
+.tip[hidden] { display: none; }
+.tip b { display: block; }
 .card h4 .note { font: 400 13px var(--body); text-transform: none; letter-spacing: 0; margin-left: 6px; }
 .tablewrap { overflow-x: auto; }
 table.rows { border-collapse: collapse; width: 100%; font-size: 14px; font-variant-numeric: tabular-nums; }
@@ -185,7 +199,8 @@ table.rows .num { text-align: right; }
 .msg .t-RateLimitEvent { --mt: var(--warn); }
 /* The chat centres in the space left of the open panel; a phone has no room, so the panel covers it. */
 @media (min-width: 900px) {
-  body.log-open main, body.log-open .bar { margin-left: max(0px, calc((100vw - 26rem - 820px) / 2)); margin-right: calc(26rem + max(0px, calc((100vw - 26rem - 820px) / 2))); }
+  body.log-open { padding-right: 26rem; }
+  .msglog { top: 0; z-index: 6; }  /* full height beside the header; on a phone it stays below so its button can close it */
   body.log-open .composer { right: 26rem; }
 }
 
@@ -227,20 +242,25 @@ textarea::placeholder { color: var(--ink-faint); }
   .chev, .box, .send { transition: none; }
 }
 /* Saved chats: a popover under the header button, in the same style as the message panel */
-.chats-wrap { position: relative; }
 .ghost .count {
   display: inline-grid; place-items: center; min-width: 20px; height: 20px; margin-left: 6px; padding: 0 6px;
   border-radius: 999px; background: var(--tint); color: var(--accent); font: 500 12px var(--mono);
 }
 .chatlist {
-  position: absolute; right: 0; top: calc(100% + 8px); z-index: 6; width: min(340px, 90vw);
-  background: var(--surface); border: 1px solid var(--line); border-radius: 14px;
-  box-shadow: 0 12px 32px rgb(0 0 0 / 0.12); overflow: hidden;
+  position: fixed; top: 0; left: 0; bottom: 0; z-index: 6; width: min(300px, 100vw);
+  display: flex; flex-direction: column; background: var(--surface); border-right: 1px solid var(--line);
 }
 .chatlist[hidden] { display: none; }
-.chatlist-head { display: flex; align-items: baseline; gap: 8px; padding: 12px 14px; border-bottom: 1px solid var(--line); font-size: 14px; }
+.chatlist-head { display: flex; align-items: center; gap: 8px; padding: 12px 14px; border-bottom: 1px solid var(--line); font-size: 14px; }
 .chatlist-head span { color: var(--ink-faint); font-size: 13px; }
-.chatlist ul { list-style: none; margin: 0; padding: 6px; max-height: min(60vh, 420px); overflow: auto; display: grid; gap: 2px; }
+.chatlist-head .close { margin-left: auto; background: none; border: 0; padding: 2px 6px; font-size: 20px; line-height: 1; color: var(--ink-faint); cursor: pointer; }
+.chatlist-head .close:hover { color: var(--ink); }
+.chatlist ul { list-style: none; margin: 0; padding: 6px; flex: 1; overflow: auto; display: grid; gap: 2px; align-content: start; }
+/* Wide screens push the chat right; a phone has no room, so the panel covers it. */
+@media (min-width: 900px) {
+  body.chats-open { padding-left: 300px; }
+  body.chats-open .composer { left: 300px; }
+}
 .chatlist li { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; border-radius: 10px; }
 .chatlist li:hover { background: var(--tint); }
 .chatlist li.current { background: var(--tint); box-shadow: inset 3px 0 0 var(--accent); }
@@ -262,19 +282,19 @@ textarea::placeholder { color: var(--ink-faint); }
   <div class="bar">
     <div class="brand">Retail agent<i>.</i></div>
     <div class="spacer"></div>
-    <div class="chats-wrap">
-      <button class="ghost" id="chats" aria-expanded="false" aria-controls="chatlist" aria-haspopup="true">Chats</button>
-      <div class="chatlist" id="chatlist" hidden>
-        <div class="chatlist-head"><b>Recent chats</b><span id="chatcount"></span></div>
-        <ul id="chatitems"></ul>
-      </div>
-    </div>
+    <button class="ghost" id="chats" aria-expanded="false" aria-controls="chatlist">Chats</button>
     <button class="ghost" id="log" aria-expanded="false" aria-controls="msglog">SDK messages</button>
     <button class="ghost" id="new">New chat</button>
   </div>
 </header>
 
 <main id="chat"></main>
+
+<aside class="chatlist" id="chatlist" aria-label="Chats" hidden>
+  <div class="chatlist-head"><b>Recent chats</b><span id="chatcount"></span>
+    <button type="button" class="close" id="chatsclose" aria-label="Close chats">×</button></div>
+  <ul id="chatitems"></ul>
+</aside>
 
 <aside class="msglog" id="msglog" aria-label="SDK messages" hidden>
   <div class="msglog-head"><b>SDK messages</b><span>as they arrive</span></div>
@@ -361,6 +381,7 @@ function renderChatList() {
 function showChats(open) {
   if (open) renderChatList();  // refresh the "12 min ago" labels
   $("chatlist").hidden = !open;
+  document.body.classList.toggle("chats-open", open);
   $("chats").setAttribute("aria-expanded", String(open));
 }
 
@@ -450,14 +471,19 @@ function niceStep(raw) {
 
 /** Draw at the card's real width so labels keep their size on a phone instead of scaling down with the chart. */
 function chartSvg(rows, spec, width) {
-  const W = Math.max(280, Math.round(width)), H = 250, L = 52, R = 14, T = 22, B = 34;
+  const W = Math.max(280, Math.round(width)), L = 52, R = 14, T = 22;
   const ycol = spec.y[0];
   const xs = rows.map((r) => fmt(r[spec.x], spec.x));
   const vals = rows.map((r) => Number(r[ycol]) || 0);
+  const sx = (W - L - R) / rows.length;
+  // Labels wider than their slot slant 40°; the chart grows taller so the plot keeps its height.
+  const longest = Math.min(18, Math.max(...xs.map((x) => x.length))) * 7;  // ~7px a char at 12px
+  const slant = longest > sx - 6;
+  const B = slant ? 26 + Math.round(longest * 0.64) : 34, H = 216 + B;
   const step = niceStep(Math.max(...vals, 0) / 4);
   const ticks = Math.max(1, Math.ceil(Math.max(...vals, 0) / step));
   const max = step * ticks;
-  const sx = (W - L - R) / rows.length, sy = (v) => T + (H - T - B) * (1 - v / max);
+  const sy = (v) => T + (H - T - B) * (1 - v / max);
   let svg = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${escapeHtml(label(ycol))} by ${escapeHtml(label(spec.x))}">`;
   for (let i = 0; i <= ticks; i++) {
     const v = step * i, y = sy(v);
@@ -471,22 +497,28 @@ function chartSvg(rows, spec, width) {
     if (spec.partial_last && full > 0) svg += `<polyline points="${pt(full - 1)} ${pt(full)}" fill="none" stroke="var(--accent)" stroke-width="2" stroke-dasharray="4 4"/>`;
     vals.forEach((v, i) => {
       svg += partial(i)
-        ? `<circle cx="${L + sx * (i + 0.5)}" cy="${sy(v)}" r="3.5" fill="var(--surface)" stroke="var(--accent)" stroke-width="2"/>`
-        : `<circle cx="${L + sx * (i + 0.5)}" cy="${sy(v)}" r="3.5" fill="var(--accent)"/>`;
+        ? `<circle class="mark" data-i="${i}" cx="${L + sx * (i + 0.5)}" cy="${sy(v)}" r="3.5" fill="var(--surface)" stroke="var(--accent)" stroke-width="2"/>`
+        : `<circle class="mark" data-i="${i}" cx="${L + sx * (i + 0.5)}" cy="${sy(v)}" r="3.5" fill="var(--accent)"/>`;
     });
   } else {
     const bw = Math.min(64, sx * 0.62);
     vals.forEach((v, i) => {
       const x = L + sx * i + (sx - bw) / 2;
       const fill = partial(i) ? `fill="none" stroke="var(--accent)" stroke-width="1.5" stroke-dasharray="4 3"` : `fill="var(--accent)"`;
-      svg += `<rect x="${x}" y="${sy(v)}" width="${bw}" height="${H - B - sy(v)}" rx="4" ${fill}/>`;
+      svg += `<rect class="mark" data-i="${i}" x="${x}" y="${sy(v)}" width="${bw}" height="${H - B - sy(v)}" rx="4" ${fill}/>`;
       if (sx >= 44) svg += `<text class="val" x="${x + bw / 2}" y="${sy(v) - 6}" text-anchor="middle">${compact(v)}</text>`;
     });
   }
-  const every = Math.ceil(34 / sx);
+  const every = Math.ceil((slant ? 16 : 34) / sx);
   xs.forEach((x, i) => {
-    if (i % every === 0) svg += `<text x="${L + sx * (i + 0.5)}" y="${H - 12}" text-anchor="middle">${escapeHtml(x)}</text>`;
+    if (i % every) return;
+    const cx = L + sx * (i + 0.5), y = H - B + 14, short = x.length > 18 ? x.slice(0, 17) + "…" : x;
+    svg += slant
+      ? `<text x="${cx}" y="${y}" text-anchor="end" transform="rotate(-40 ${cx} ${y})">${escapeHtml(short)}</text>`
+      : `<text x="${cx}" y="${H - 12}" text-anchor="middle">${escapeHtml(x)}</text>`;
   });
+  // One invisible full-height column per point, on top, so hovering anywhere in the column works.
+  vals.forEach((_, i) => { svg += `<rect class="hit" data-i="${i}" x="${L + sx * i}" y="${T}" width="${sx}" height="${H - T - B}"/>`; });
   return svg + "</svg>";
 }
 
@@ -568,7 +600,7 @@ function draw(node, ans, live, elapsed) {
   if (done && ans.rows?.length && ans.chart) {
     const xName = escapeHtml(label(ans.chart.x).replace(/^[A-Z][a-z]/, (c) => c.toLowerCase()));
     const note = ans.chart.partial_last ? `<span class="note">· last ${xName} not complete yet</span>` : "";
-    parts.push(`<div class="card chart"><h4>${escapeHtml(label(ans.chart.y[0]))} by ${xName}${note}</h4>${chartSvg(ans.rows, ans.chart, node.clientWidth || 640)}</div>`);
+    parts.push(`<div class="card chart"><h4>${escapeHtml(label(ans.chart.y[0]))} by ${xName}${note}</h4>${chartSvg(ans.rows, ans.chart, node.clientWidth || 640)}<div class="tip" hidden></div></div>`);
   }
   if (done && ans.rows?.length) {
     const limit = node.dataset.all ? ans.rows.length : 6;
@@ -610,6 +642,35 @@ chat.addEventListener("click", (e) => {
   if (e.target.closest(".showsql")) { turn.dataset.sql ? delete turn.dataset.sql : (turn.dataset.sql = "1"); draw(turn, ...turn._last); return; }
   const choice = e.target.closest("[data-choice]");
   if (choice && !busy) ask(choice.dataset.choice);
+});
+
+function clearHover(card) {
+  card.querySelector(".tip").hidden = true;
+  card.querySelectorAll(".mark.on").forEach((m) => m.classList.remove("on"));
+}
+
+/** Chart hover: highlight the column under the pointer and show its value above the mark. */
+chat.addEventListener("mouseover", (e) => {
+  const card = e.target.closest(".chart");
+  if (!card) return;
+  clearHover(card);
+  const hit = e.target.closest(".hit");
+  if (!hit) return;
+  const i = Number(hit.dataset.i), { rows, chart } = card.closest(".a")._last[0];
+  const marks = card.querySelectorAll(`.mark[data-i="${i}"]`);
+  marks.forEach((m) => m.classList.add("on"));
+  const y = chart.y[0], partial = chart.partial_last && i === rows.length - 1;
+  card.querySelector(".tip").innerHTML = `<b>${escapeHtml(fmt(rows[i][chart.x], chart.x))}</b>`
+    + `${escapeHtml(label(y))}: ${escapeHtml(fmt(rows[i][y], y))}${partial ? " (so far)" : ""}`;
+  const box = card.getBoundingClientRect(), col = hit.getBoundingClientRect();
+  const tip = card.querySelector(".tip");
+  tip.style.left = `${col.left + col.width / 2 - box.left}px`;
+  tip.style.top = `${marks[0].getBoundingClientRect().top - box.top}px`;
+  tip.hidden = false;
+});
+chat.addEventListener("mouseout", (e) => {
+  const card = e.target.closest(".chart");
+  if (card && !card.contains(e.relatedTarget)) clearHover(card);
 });
 
 function showEmpty() {
@@ -733,15 +794,16 @@ $("new").addEventListener("click", () => {
   chatId = freshChatId(); turns = 0; showEmpty(); clearLog(); syncSend(); input.focus();
   renderChatList();
 });
-$("chats").addEventListener("click", (e) => { e.stopPropagation(); showChats($("chatlist").hidden); });
+$("chats").addEventListener("click", () => showChats($("chatlist").hidden));
+$("chatsclose").addEventListener("click", () => showChats(false));
 $("chatlist").addEventListener("click", (e) => {
-  e.stopPropagation();
   const del = e.target.closest("[data-del]");
   if (del) { deleteChat(del.dataset.del); return; }
   const open = e.target.closest("[data-chat]");
-  if (open) { showChats(false); openChat(open.dataset.chat); }
+  if (!open) return;
+  if (!matchMedia("(min-width: 900px)").matches) showChats(false);  // on a phone the panel covers the chat
+  openChat(open.dataset.chat);
 });
-document.addEventListener("click", () => showChats(false));
 document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !$("chatlist").hidden) { showChats(false); $("chats").focus(); } });
 $("log").addEventListener("click", () => showLog($("msglog").hidden));
 let resizing;
